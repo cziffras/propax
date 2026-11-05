@@ -7,8 +7,18 @@ from .numerics import pick, relative_scale, safe_div
 
 @eqx.filter_custom_jvp
 def _newton_loop(params, *, consts, carry, residual, lower, upper, x0, max_steps, rtol):
+    # adding the computation of f_lo and f_hi made the solve slower
+    # jax.profiler uncovered a kernel that took 2.56ms/8.87ms, this comes from
+    # merging two successive `residual` calls (bearing each the full eos, which is
+    # duplicated) and thus consumming our memory
     f_lo = residual(lower, consts, params, carry)[0]
-    f_hi = residual(upper, consts, params, carry)[0]
+    f_lo, upper_after = jax.lax.platform_dependent(
+        f_lo,
+        upper,
+        cuda=lambda *values: jax.lax.optimization_barrier(values),
+        default=lambda *values: values,
+    )
+    f_hi = residual(upper_after, consts, params, carry)[0]
 
     def keep_going(state):
         lo, hi, x, step, moved, _ = state
@@ -21,6 +31,12 @@ def _newton_loop(params, *, consts, carry, residual, lower, upper, x0, max_steps
     def body_fn(state):
         lo, hi, x, step, _, carry = state
         f, df, carry = residual(x, consts, params, carry)
+        f, df = jax.lax.platform_dependent(
+            f,
+            df,
+            cpu=lambda *values: jax.lax.optimization_barrier(values),
+            default=lambda *values: values,
+        )
 
         same = f * f_lo > 0.0
         lo_new = jnp.where(same, x, lo)
