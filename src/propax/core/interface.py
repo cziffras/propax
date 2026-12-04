@@ -31,6 +31,7 @@ from .flash.single_phase import solve_single_phase
 from .flash.two_phase import solve_saturated, solve_two_phase
 from .interp import BicubicInterpolation
 from .saturation import Superancillary
+from .stacking import stacked
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,7 @@ class Interface(eqx.Module):
         table_dtype: Type[jnp.dtype] = jnp.float32,
         with_transport: bool = True,
         with_tables: bool = True,
+        dynamic: bool = False,
     ) -> "Interface":
         """Build the interface for one fluid, loading whatever tables exist.
 
@@ -101,6 +103,9 @@ class Interface(eqx.Module):
             with_tables: Loads precomputed tables and enables interpolated fast
                 flashes for the specified fluid and pairs across a given range
                 for each variable specified at build time.
+            dynamic: Hold every coefficient as an array, so that one compiled
+                program serves every fluid of the same shape (see `stack`).
+                Tables and transport are not built in this mode.
 
         Raises:
             ValueError: if no fluid of that name is registered.
@@ -125,6 +130,18 @@ class Interface(eqx.Module):
         eos_cls, _, viscosity_cls, conductivity_cls = EQS_REGISTRY[key_name]
         eos = eos_cls()
         saturation = Superancillary.create(eos, key_name)
+
+        if dynamic:
+            eos = eos.as_dynamic()
+            return cls(
+                eos=eos,
+                viscosity=None,
+                conductivity=None,
+                saturation=saturation.as_dynamic(eos),
+                interpolators={},
+                table_for_pair={},
+                fluid_name=key_name,
+            )
 
         viscosity = viscosity_cls(eos=eos) if with_transport else None
         conductivity = (
@@ -177,6 +194,13 @@ class Interface(eqx.Module):
             table_for_pair=table_for_pair,
             fluid_name=key_name,
         )
+
+    @classmethod
+    def stack(cls, fluid_names: List[str]) -> "Interface":
+        return stacked([cls.create(name, dynamic=True) for name in fluid_names])
+
+    def member(self, index: int) -> "Interface":
+        return jax.tree.map(lambda leaf: leaf[index], self)
 
     @eqx.filter_jit
     def _interp(self, tvar1, val1, tvar2, val2) -> Tuple[PropertyMap, jaxBool]:

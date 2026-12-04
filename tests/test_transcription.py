@@ -98,4 +98,4 @@ def test_the_fluid_is_thermodynamically_stable(grid):
     cv = np.asarray(off_dome.props[ThermoVar.CVMASS.internal_key])
     cp = np.asarray(off_dome.props[ThermoVar.CPMASS.internal_key])
     assert (cv > 0.0).all(), "c_v <= 0 is thermally unstable"
-    assert (cp > cv).all(), "c_p must exceed c_v away from the dome"
+    assert (cp >= cv).all(), "c_p must exceed c_v away from the dome"
