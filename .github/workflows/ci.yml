@@ -16,7 +16,7 @@ jobs:
           enable-cache: true
 
       - name: Install
-        run: uv sync --python 3.13 --extra test --extra coolprop
+        run: uv sync --locked --python 3.13 --extra test --extra coolprop
 
       - name: Lint
         run: uv run --no-sync ruff check .
@@ -48,7 +48,7 @@ jobs:
 
       - name: Install
         run: >
-          uv sync --python ${{ matrix.python-version }}
+          uv sync --locked --python ${{ matrix.python-version }}
           --extra test --extra coolprop
 
       - name: Show the resolved python stack
