@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from jaxtyping import Array
 
 from propax.fluids.generic import HelmholtzEOS
-from propax.utils.types import jaxBool
+from propax.utils.types import jaxBool, jaxFloat
 
 from ..config import ThermoVar
 from ..tolerances import TOL
@@ -47,14 +47,14 @@ def state_sensitivity(of_rho_T: Callable, rho, T, given: Optional[ThermoVar] = N
     return jax.tree.map(lambda *d: sum(jnp.abs(x) for x in d), *directions)
 
 
-def rho_bounds(saturation) -> Tuple[float, float]:
+def rho_bounds(saturation) -> Tuple[jaxFloat, jaxFloat]:
     return (
         TOL.domain.rho_lo_frac * saturation.eos.rho_crit_mass,
         saturation.rho_max,
     )
 
 
-def T_bounds(eos: HelmholtzEOS) -> Tuple[float, float]:
+def T_bounds(eos: HelmholtzEOS) -> Tuple[jaxFloat, jaxFloat]:
     return eos.T_triple, eos.T_max
 
 

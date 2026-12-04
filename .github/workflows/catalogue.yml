@@ -33,7 +33,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - run: uv sync --extra coolprop
+      - run: uv sync --locked --extra coolprop
       - id: plan
         env:
           SHARDS: ${{ inputs.shards }}
@@ -61,7 +61,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - run: uv sync --extra coolprop
+      - run: uv sync --locked --extra coolprop
       - uses: actions/download-artifact@v4
         with:
           name: fluid-list
@@ -100,7 +100,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - run: uv sync --extra test --extra coolprop
+      - run: uv sync --locked --extra test --extra coolprop
 
       - name: What came back 
       # all generated fluids are stored within the data 

@@ -8,14 +8,15 @@ from jaxtyping import Array
 from propax.fluids._registry import EQS_REGISTRY
 from propax.fluids.generic import HelmholtzEOS
 from propax.utils.numerics import pick
+from propax.utils.types import jaxFloat
 
 from ._state import PropertyMap, SaturationResult
 from .config import ThermoVar
-from .interp import ChebyshevPieces
+from .interp import ChebyshevPieces, StaticPieces
 
 
 def _pieces(layout, dtype) -> ChebyshevPieces:
-    return ChebyshevPieces.from_arrays(
+    return StaticPieces.from_arrays(
         layout.edges,
         layout.coeffs,
         tuple(layout.log_components),
@@ -52,9 +53,9 @@ class Superancillary(eqx.Module):
     P_sat: ChebyshevPieces
     """T <-> P_sat, stored as ln P_sat, in theta."""
 
-    T_crit: float = eqx.field(static=True)
-    T_min: float = eqx.field(static=True)
-    rho_max: float = eqx.field(static=True)
+    T_crit: jaxFloat
+    T_min: jaxFloat
+    rho_max: jaxFloat
 
     L, V = 0, 1
 
@@ -69,6 +70,19 @@ class Superancillary(eqx.Module):
             T_crit=float(eos.T_crit),
             T_min=float(block.T_min),
             rho_max=float(block.rho_max_mol) * float(eos.molar_mass),
+        )
+
+    def as_dynamic(self, eos: HelmholtzEOS) -> "Superancillary":
+        def scalar(value):
+            return jnp.asarray(value, dtype=jnp.result_type(float))
+
+        return Superancillary(
+            eos=eos,
+            rho_sat=self.rho_sat.as_dynamic(),
+            P_sat=self.P_sat.as_dynamic(),
+            T_crit=scalar(self.T_crit),
+            T_min=scalar(self.T_min),
+            rho_max=scalar(self.rho_max),
         )
 
     def s_of_T(self, T):

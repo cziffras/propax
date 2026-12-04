@@ -57,7 +57,7 @@ notebooks = [
 test = [
   "pytest",
   "pytest-github-actions-annotate-failures",
-  "coolprop>=6.6.0"
+  "coolprop==8.0.0"
 ]
 
 [tool.pyright]

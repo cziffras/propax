@@ -46,7 +46,6 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 .python-version
-uv.lock
 .pypirc
 **/__marimo__/
 tables/

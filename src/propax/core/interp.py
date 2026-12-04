@@ -59,8 +59,9 @@ class _Const:
     def array(self):
         x64 = jax.config.read("jax_enable_x64")
         if x64 not in self._device:
-            # do not cache a tracer
+            # do not cache a tracer, values are evaluated at trace time
             with jax.ensure_compile_time_eval():
+                # _device = {True: Array(float64)}
                 self._device[x64] = jnp.asarray(self._host)
         return self._device[x64]
 
@@ -82,6 +83,41 @@ class ChebyshevPieces(eqx.Module):
     is provided in clear form.
     """
 
+    log_components: eqx.AbstractVar[Tuple[int, ...]]
+
+    def _layout(self) -> Tuple[jax.Array, jax.Array, int | jax.Array]:
+        raise NotImplementedError
+
+    def as_dynamic(self) -> "DynamicPieces":
+        raise NotImplementedError
+
+    def __call__(self, x: jaxFloat) -> jax.Array:
+        out = self._stored(x)
+        if self.log_components:
+            idx = jnp.asarray(self.log_components)
+            out = out.at[idx].set(jnp.exp(out[idx]))
+        return out
+
+    def _stored(self, x: jaxFloat) -> jax.Array:
+        edges, coeffs, count = self._layout()
+        x = jnp.asarray(x)
+        i = jnp.clip(jnp.searchsorted(edges, x, side="right") - 1, 0, count - 1)
+        lo, hi = edges[i], edges[i + 1]
+        t = (2.0 * x - (hi + lo)) / (hi - lo)
+
+        # Used to be c = coeffs[i] and then looping as below, however materialising
+        # c[i] as a (N, degree + 1, C) array in vmap multiplies 5x execution time
+        # ~25ms instead of ~5ms
+        b1 = b2 = jnp.zeros_like(coeffs[0, 0])
+        for k in range(coeffs.shape[1] - 1, 0, -1):
+            b1, b2 = 2.0 * t * b1 - b2 + coeffs[i, k], b1
+        return coeffs[i, 0] + t * b1 - b2
+
+    def invert(self, value: jaxFloat, component: int | jax.Array = 0) -> jax.Array:
+        return _abscissa_of(self, component, jnp.asarray(value))
+
+
+class StaticPieces(ChebyshevPieces):
     edges: _Const = eqx.field(
         static=True
     )  # (n_pieces + 1,) piece boundaries determined through dydadic splitting
@@ -96,7 +132,7 @@ class ChebyshevPieces(eqx.Module):
         coeffs,
         log_components: Tuple[int, ...] = (),
         dtype=jnp.float64,
-    ) -> "ChebyshevPieces":
+    ) -> "StaticPieces":
         """Build from the stored layout.
 
         - `edges` is (n_pieces + 1,) in x the number of pieces is determined by
@@ -113,32 +149,31 @@ class ChebyshevPieces(eqx.Module):
             log_components=tuple(int(c) for c in log_components),
         )
 
-    def __call__(self, x: jaxFloat) -> jax.Array:
-        out = self._stored(x)
-        if self.log_components:
-            idx = jnp.asarray(self.log_components)
-            out = out.at[idx].set(jnp.exp(out[idx]))
-        return out
+    def _layout(self) -> Tuple[jax.Array, jax.Array, int]:
+        coeffs = self.coeffs.array
+        return self.edges.array, coeffs, coeffs.shape[0]
 
-    def _stored(self, x: jaxFloat) -> jax.Array:
-        edges, coeffs = self.edges.array, self.coeffs.array
-        x = jnp.asarray(x)
-        i = jnp.clip(
-            jnp.searchsorted(edges, x, side="right") - 1, 0, coeffs.shape[0] - 1
+    def as_dynamic(self) -> "DynamicPieces":
+        edges, coeffs, count = self._layout()
+        return DynamicPieces(
+            edges=edges,
+            coeffs=coeffs,
+            count=jnp.asarray(count),
+            log_components=self.log_components,
         )
-        lo, hi = edges[i], edges[i + 1]
-        t = (2.0 * x - (hi + lo)) / (hi - lo)
 
-        # Used to be c = coeffs[i] and then looping as below, however materialising
-        # c[i] as a (N, degree + 1, C) array in vmap multiplies 5x execution time
-        # ~25ms instead of ~5ms
-        b1 = b2 = jnp.zeros_like(coeffs[0, 0])
-        for k in range(coeffs.shape[1] - 1, 0, -1):
-            b1, b2 = 2.0 * t * b1 - b2 + coeffs[i, k], b1
-        return coeffs[i, 0] + t * b1 - b2
 
-    def invert(self, value: jaxFloat, component: int | jax.Array = 0) -> jax.Array:
-        return _abscissa_of(self, component, jnp.asarray(value))
+class DynamicPieces(ChebyshevPieces):
+    edges: jax.Array
+    coeffs: jax.Array
+    count: jax.Array
+    log_components: Tuple[int, ...] = eqx.field(static=True, default=())
+
+    def _layout(self) -> Tuple[jax.Array, jax.Array, jax.Array]:
+        return self.edges, self.coeffs, self.count
+
+    def as_dynamic(self) -> "DynamicPieces":
+        return self
 
 
 def _as_stored(channel: ChebyshevPieces, component, value):
@@ -146,9 +181,16 @@ def _as_stored(channel: ChebyshevPieces, component, value):
     return pick(is_log, jnp.log(pick(is_log, value, 1.0)), value)
 
 
-@partial(jax.custom_jvp, nondiff_argnums=(0,))
 def _abscissa_of(channel: ChebyshevPieces, component, value):
-    x_lo, x_hi = channel.edges.array[0], channel.edges.array[-1]
+    dynamic, static = eqx.partition(channel, eqx.is_array)
+    return _abscissa_in(static, dynamic, component, value)
+
+
+@partial(jax.custom_jvp, nondiff_argnums=(0,))
+def _abscissa_in(static: ChebyshevPieces, dynamic, component, value):
+    channel = eqx.combine(dynamic, static)
+    edges, _, count = channel._layout()
+    x_lo, x_hi = edges[0], edges[count]
     target = _as_stored(channel, component, value)
 
     def stored(x):
@@ -187,18 +229,19 @@ def _abscissa_of(channel: ChebyshevPieces, component, value):
     return pick(in_range, x, jnp.nan)
 
 
-@_abscissa_of.defjvp
-def _abscissa_of_jvp(channel: ChebyshevPieces, primals, tangents):
-    component, value = primals
-    _, value_dot = tangents
-    x = _abscissa_of(channel, component, value)
+@_abscissa_in.defjvp
+def _abscissa_in_jvp(static: ChebyshevPieces, primals, tangents):
+    dynamic, component, value = primals
+    _, _, value_dot = tangents
+    channel = eqx.combine(dynamic, static)
+    x = _abscissa_in(static, dynamic, component, value)
     found = jnp.isfinite(jnp.asarray(x))
     # implicit function theorem: dx = d(stored value) / (d stored / dx),
     # the numerator carrying the 1/value of a log component
     _, target_dot = jax.jvp(
         lambda v: _as_stored(channel, component, v), (value,), (value_dot,)
     )
-    at = pick(found, x, channel.edges.array[0])
+    at = pick(found, x, channel._layout()[0][0])
     slope = jax.grad(lambda x_: channel._stored(x_)[component])(at)
     return x, pick(found, safe_div(target_dot, slope), 0.0)
 

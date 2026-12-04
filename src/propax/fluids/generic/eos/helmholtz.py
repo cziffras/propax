@@ -1,3 +1,4 @@
+import dataclasses
 from typing import Any, Dict, Literal, Tuple, Union, overload
 
 import equinox as eqx
@@ -7,6 +8,8 @@ import numpy as np
 from propax.core._state import PropertyMap
 from propax.core.config import ThermoVar
 from propax.fluids.generic.eos.pure_terms import (
+    DynamicIdeal,
+    DynamicResidual,
     ExponentialDensity,
     Gaussian,
     GeneralizedExponential,
@@ -17,25 +20,26 @@ from propax.fluids.generic.eos.pure_terms import (
     static_floats,
 )
 from propax.utils.numerics import pick
+from propax.utils.types import jaxFloat
 
 from .schema_eos import HelmholtzEOSDefinition
 
 
 class HelmholtzEOS(eqx.Module):
     # Constants
-    R_u: float
-    molar_mass: float  # kg/mol
+    R_u: jaxFloat
+    molar_mass: jaxFloat  # kg/mol
     # /!\ Reducing parameters
-    T_red: float  # K
-    P_red: float  # Pa
-    rho_red_mol: float  # mol/m3
-    T_crit: float  # K
-    P_crit: float  # Pa
-    rho_crit_mol: float  # mol/m3
-    T_triple: float  # K
-    P_triple: float  # Pa
-    T_max: float  # K, upper end of the EOS's stated validity range
-    P_max: float  # Pa
+    T_red: jaxFloat  # K
+    P_red: jaxFloat  # Pa
+    rho_red_mol: jaxFloat  # mol/m3
+    T_crit: jaxFloat  # K
+    P_crit: jaxFloat  # Pa
+    rho_crit_mol: jaxFloat  # mol/m3
+    T_triple: jaxFloat  # K
+    P_triple: jaxFloat  # Pa
+    T_max: jaxFloat  # K, upper end of the EOS's stated validity range
+    P_max: jaxFloat  # Pa
 
     ideal_terms: tuple  # tuple[IdealTerm, ...] -> alpha0
     residual_terms: tuple  # tuple[ResidualTerm, ...] -> alphar
@@ -121,6 +125,32 @@ class HelmholtzEOS(eqx.Module):
             pseudo_pure=defn.pseudo_pure,
         )
 
+    def as_dynamic(self) -> "HelmholtzEOS":
+        constants = (
+            "R_u",
+            "molar_mass",
+            "T_red",
+            "P_red",
+            "rho_red_mol",
+            "T_crit",
+            "P_crit",
+            "rho_crit_mol",
+            "T_triple",
+            "P_triple",
+            "T_max",
+            "P_max",
+        )
+        return dataclasses.replace(
+            self,
+            ideal_terms=(DynamicIdeal.from_terms(self.ideal_terms),),
+            residual_terms=(DynamicResidual.from_terms(self.residual_terms),),
+            **{
+                name: jnp.asarray(getattr(self, name), dtype=jnp.result_type(float))
+                for name in constants
+                if getattr(self, name) is not None
+            },  # constants become jax arrays
+        )
+
     @property
     def R_spec(self):
         return self.R_u / self.molar_mass
@@ -199,7 +229,7 @@ class HelmholtzEOS(eqx.Module):
         tolerance in float32 could be set at 1 J/kg, however the noise coming from the internals
         of props_rhoT give 186 J/kg of irreducible noise, the solve, while correct is rejected !
 
-        This is why precisions are set as ulps and computed relatively to typical magnitudes.
+        This is why precisions are set as ULPs and computed relatively to typical magnitudes.
         """
         rho_mol = jnp.asarray(rho_mass) / self.molar_mass
         delta = rho_mol / self.rho_red_mol
